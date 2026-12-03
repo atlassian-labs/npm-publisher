@@ -95,6 +95,7 @@ async function selectPublishTag({ name, version }) {
     headers: { Authorization: `Bearer ${process.env.ARTIFACTORY_ACCESS_TOKEN}`, 'Cache-Control': 'no-cache' },
   });
   const tags = metadata?.['dist-tags'];
+  console.log('Artifactory tags:', tags);
   if (!tags || typeof tags !== 'object' || Array.isArray(tags) ||
       Object.values(tags).some(value => typeof value !== 'string' || !value))
     throw new Error('Invalid Artifactory tag response.');
