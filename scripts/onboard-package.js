@@ -226,7 +226,7 @@ async function publishFirstVersion(name) {
 
     const result = await run(
       'npm',
-      ['publish', `--registry=${REGISTRY}/`, `--access=${access}`],
+      ['publish', `--${name.split('/')[0]}:registry=${REGISTRY}/`, `--access=${access}`],
       { cwd: directory, stdio: 'inherit' },
     );
     if (!result.ok) throw new Error(`npm publish failed (exit ${result.code ?? '?'})`);
