@@ -114,6 +114,17 @@ const run = (command, commandArgs, options = {}) =>
     child.on('close', code => resolve({ ok: code === 0, stdout, code }));
   });
 
+// Check once before publishing a placeholder or changing any package's trust.
+async function checkGitHubAuth() {
+  const status = await run('gh', ['auth', 'status', '--active', '--hostname', 'github.com'], {
+    stdio: 'ignore', timeout: 30_000,
+  });
+  if (status.error)
+    throw new Error('Cannot run GitHub CLI (gh). Install it and make sure it is on PATH before onboarding.');
+  if (!status.ok)
+    throw new Error('Could not verify GitHub authentication. Run `gh auth login --hostname github.com` and retry.');
+}
+
 // npm's own login handles the browser hand-off and any two-factor step, so it is
 // given the terminal rather than being driven from here.
 async function ensureLoggedIn() {
@@ -464,6 +475,7 @@ async function main() {
   if (!queue.length) return;
   if (dryRun) console.log('After each package, GitHub Actions would add and remove oidc-validation for that package.');
 
+  if (!dryRun) await checkGitHubAuth();
   if (!trustOnly || !process.env.NPM_TOKEN) await ensureLoggedIn();
   token = await readToken();
 
