@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Onboard one or more packages: claim the name on npmjs.org if it is not there
 // yet, give it a GitHub Actions trusted publisher allowing npm publish, npm
-// stage publish and npm dist-tag.
+// stage publish and npm dist-tag. After each package, use the signed-in GitHub
+// CLI (gh) to add and remove oidc-validation via the trusted workflow on main.
 //
 // Interactive by design. It signs you in with `npm login --auth-type=web` when
 // you are not already signed in, and opens npm's website for two-factor
@@ -35,6 +36,7 @@
 // if the replacement fails, so a package is never left untrusted.
 
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -407,6 +409,42 @@ async function configureTrust(name) {
   return 'OIDC trust has been created successfully.';
 }
 
+// Only main runs in the trusted prod environment. Always pass the current
+// package explicitly because a blank validation_packages uses the full list.
+async function validateOidc(name) {
+  const { repository, workflow_ref } = TRUST.claims;
+  console.log(`  Validating OIDC for ${name} by adding and removing oidc-validation.`);
+  const { stdout } = await execFileAsync('gh', [
+    'api', `repos/${repository}/actions/workflows/${workflow_ref.file}/dispatches`,
+    '--method', 'POST', '-H', 'X-GitHub-Api-Version: 2026-03-10',
+    '-f', 'ref=main',
+    '-f', 'inputs[validate_oidc]=true',
+    '-f', `inputs[validation_packages]=${name}`,
+    // Required workflow inputs. Validation skips the regular publisher.
+    '-f', 'inputs[operation]=dist-tag-add',
+    '-f', `inputs[package_name]=${name}`,
+    '-f', `inputs[operation_id]=onboard-${randomUUID()}`,
+    '--jq', '.workflow_run_id',
+  ], { timeout: 60_000 });
+  const id = stdout.trim();
+  if (!/^\d+$/.test(id)) throw new Error('GitHub did not return an OIDC validation run ID.');
+
+  const url = `https://github.com/${repository}/actions/runs/${id}`;
+  console.log(`  Waiting for ${url} (approve the prod deployment if prompted).`);
+  const watch = await run('gh', [
+    'run', 'watch', id, '--repo', repository, '--exit-status', '--compact', '--interval', '10',
+  ], { stdio: 'inherit' });
+  if (!watch.ok) throw new Error(`OIDC validation failed for ${name}. Check ${url}`);
+
+  // The validator can log a failed tag operation without failing the job.
+  const { stdout: log } = await execFileAsync('gh', [
+    'run', 'view', id, '--repo', repository, '--log',
+  ], { timeout: 60_000 });
+  if (!log.includes(`PASS ${name}: added and removed oidc-validation.`))
+    throw new Error(`Could not verify OIDC dist-tag access for ${name}. Check ${url}`);
+  console.log(`  OIDC dist-tag access verified for ${name}.`);
+}
+
 async function main() {
   parseArguments();
   const explicit = packages.length > 0;
@@ -424,6 +462,7 @@ async function main() {
   console.log(`${queue.length} package(s)${trustOnly ? ' (trust only)' : ''}${dryRun ? ' (dry run)' : ''}\n`);
   if (!explicit) console.log(`Using ${PACKAGES_FILE.pathname}; ${settled.size} already done.\n`);
   if (!queue.length) return;
+  if (dryRun) console.log('After each package, GitHub Actions would add and remove oidc-validation for that package.');
 
   if (!trustOnly || !process.env.NPM_TOKEN) await ensureLoggedIn();
   token = await readToken();
@@ -448,7 +487,10 @@ async function main() {
       }
 
       console.log(`  ${await configureTrust(name)}`);
-      if (!dryRun && !explicit) {
+      if (dryRun) continue;
+
+      await validateOidc(name);
+      if (!explicit) {
         done.push(name);
         await writeFile(PROGRESS_FILE, `${JSON.stringify({ done }, null, 2)}\n`);
       }
